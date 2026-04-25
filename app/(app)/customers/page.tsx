@@ -9,12 +9,15 @@ import { Card } from '@/components/ui/card';
 import { Search, Plus, Building, DollarSign, Calendar, Trash2, Pencil } from 'lucide-react';
 import { type Customer } from '@/lib/types';
 import { getStoredCustomers, setStoredCustomers } from '@/lib/storage';
+import type { User } from '@/lib/types';
+import { supabase } from '@/lib/supabaseClient';
 
 export default function CustomersPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [formData, setFormData] = useState<Partial<Customer>>({
@@ -28,11 +31,53 @@ export default function CustomersPage() {
   });
 
   useEffect(() => {
-    const stored = getStoredCustomers();
-    setCustomers(stored);
+    const load = async () => {
+      const currentUserJson = typeof window !== 'undefined' ? localStorage.getItem('currentUser') : null;
+      const parsedCurrentUser = currentUserJson ? JSON.parse(currentUserJson) : null;
+      setCurrentUser(parsedCurrentUser);
+
+      const stored = getStoredCustomers();
+      setCustomers(stored);
+
+      try {
+        const { data, error } = await supabase
+          .from('crm_customers')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (!error && data) {
+          const mapped: Customer[] = data.map((c: any) => ({
+            id: c.id,
+            supabaseId: c.id,
+            name: c.name,
+            email: c.email,
+            phone: c.phone,
+            companyName: c.company_name ?? undefined,
+            totalValue: c.total_value ?? 0,
+            status: c.status ?? 'active',
+            createdAt: c.created_at,
+            paymentStatus: c.payment_status ?? 'unpaid',
+            amountPaid: c.amount_paid ?? 0,
+            ownerId: c.owner_id ?? undefined,
+            ownerName: c.owner_name ?? undefined,
+          }));
+          setCustomers(mapped);
+          setStoredCustomers(mapped);
+        }
+      } catch (supabaseLoadError) {
+        console.warn('Supabase load customers failed, using local customers.', supabaseLoadError);
+      }
+    };
+
+    void load();
   }, []);
 
-  const filteredCustomers = customers.filter((customer) =>
+  const visibleCustomers = customers.filter((customer) => {
+    if (!currentUser || currentUser.role === 'admin') return true;
+    return customer.ownerId === currentUser.id || customer.ownerName === currentUser.name;
+  });
+
+  const filteredCustomers = visibleCustomers.filter((customer) =>
     customer.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
     customer.email.toLowerCase().includes(searchTerm.toLowerCase()) ||
     customer.companyName?.toLowerCase().includes(searchTerm.toLowerCase())
@@ -81,6 +126,22 @@ export default function CustomersPage() {
       } as Customer;
       const next = customers.map((c) => (c.id === editingCustomer.id ? updated : c));
       persistCustomers(next);
+      if (editingCustomer.supabaseId) {
+        void supabase
+          .from('crm_customers')
+          .update({
+            name: updated.name,
+            email: updated.email,
+            phone: updated.phone,
+            company_name: updated.companyName ?? null,
+            total_value: updated.totalValue ?? 0,
+            status: updated.status ?? 'active',
+            created_at: updated.createdAt,
+            payment_status: updated.paymentStatus ?? 'unpaid',
+            amount_paid: updated.amountPaid ?? 0,
+          })
+          .eq('id', editingCustomer.supabaseId);
+      }
     } else {
       const newCustomer: Customer = {
         id: Date.now().toString(),
@@ -93,9 +154,35 @@ export default function CustomersPage() {
         createdAt: now,
         paymentStatus: (formData.paymentStatus as Customer['paymentStatus']) || 'unpaid',
         amountPaid: formData.amountPaid ?? 0,
+        ownerId: currentUser?.id,
+        ownerName: currentUser?.name,
       };
       const next = [...customers, newCustomer];
       persistCustomers(next);
+      void supabase
+        .from('crm_customers')
+        .insert({
+          name: newCustomer.name,
+          email: newCustomer.email,
+          phone: newCustomer.phone,
+          company_name: newCustomer.companyName ?? null,
+          total_value: newCustomer.totalValue ?? 0,
+          status: newCustomer.status ?? 'active',
+          created_at: newCustomer.createdAt,
+          payment_status: newCustomer.paymentStatus ?? 'unpaid',
+          amount_paid: newCustomer.amountPaid ?? 0,
+        })
+        .select('id')
+        .single()
+        .then(({ data }) => {
+          const insertedId = (data as any)?.id as string | undefined;
+          if (!insertedId) return;
+          setCustomers((prev) => {
+            const updated = prev.map((c) => (c.id === newCustomer.id ? { ...c, supabaseId: insertedId } : c));
+            setStoredCustomers(updated);
+            return updated;
+          });
+        });
     }
 
     resetForm();
@@ -119,8 +206,12 @@ export default function CustomersPage() {
   };
 
   const handleDeleteCustomer = (id: string) => {
+    const toDelete = customers.find((c) => c.id === id);
     const next = customers.filter((c) => c.id !== id);
     persistCustomers(next);
+    if (toDelete?.supabaseId) {
+      void supabase.from('crm_customers').delete().eq('id', toDelete.supabaseId);
+    }
   };
 
   return (

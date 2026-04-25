@@ -1,9 +1,10 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { TopNavbar } from '@/components/top-navbar';
 import { type User } from '@/lib/types';
+import { migrateLocalDataToSupabase } from '@/lib/supabase-migration';
 
 export default function AppLayout({
   children,
@@ -11,6 +12,7 @@ export default function AppLayout({
   children: React.ReactNode
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [user, setUser] = useState<User | undefined>();
   const [isLoading, setIsLoading] = useState(true);
 
@@ -24,12 +26,28 @@ export default function AppLayout({
     try {
       const userData = JSON.parse(storedUser);
       setUser(userData);
+      // Run one-time background migration so existing local data appears in Supabase tables.
+      void migrateLocalDataToSupabase();
     } catch (err) {
       router.push('/auth/login');
     } finally {
       setIsLoading(false);
     }
   }, [router]);
+
+  useEffect(() => {
+    if (!user) return;
+    if (user.role === 'admin') return;
+
+    const isAdminOnlyRoute =
+      pathname.startsWith('/users') ||
+      pathname.startsWith('/revenue') ||
+      pathname.startsWith('/dashboard/admin');
+
+    if (isAdminOnlyRoute) {
+      router.push('/dashboard/user');
+    }
+  }, [user, pathname, router]);
 
   if (isLoading) {
     return (

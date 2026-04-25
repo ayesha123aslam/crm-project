@@ -4,6 +4,7 @@ const USERS_KEY = 'crm_users';
 const LEADS_KEY = 'crm_leads';
 const CUSTOMERS_KEY = 'crm_customers';
 const CONVERSATIONS_KEY = 'crm_conversations';
+const DELETED_USER_EMAILS_KEY = 'crm_deleted_user_emails';
 
 function safeParse<T>(value: string | null, fallback: T): T {
   if (!value) return fallback;
@@ -52,5 +53,15 @@ export function getStoredConversations(): Conversation[] {
 export function setStoredConversations(conversations: Conversation[]): void {
   if (typeof window === 'undefined') return;
   localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(conversations));
+}
+
+export function getDeletedUserEmails(): string[] {
+  if (typeof window === 'undefined') return [];
+  return safeParse<string[]>(localStorage.getItem(DELETED_USER_EMAILS_KEY), []);
+}
+
+export function setDeletedUserEmails(emails: string[]): void {
+  if (typeof window === 'undefined') return;
+  localStorage.setItem(DELETED_USER_EMAILS_KEY, JSON.stringify(emails));
 }
 

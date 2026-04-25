@@ -13,6 +13,7 @@ export interface User {
 
 export interface Lead {
   id: string;
+  supabaseId?: string;
   name: string;
   email: string;
   phone: string;
@@ -24,6 +25,7 @@ export interface Lead {
 
 export interface Customer {
   id: string;
+  supabaseId?: string;
   name: string;
   email: string;
   phone: string;
@@ -39,6 +41,7 @@ export interface Customer {
 
 export interface Conversation {
   id: string;
+  supabaseId?: string;
   contactName: string;
   contactEmail?: string;
   contactPhone?: string;

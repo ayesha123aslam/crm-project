@@ -6,14 +6,16 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Search, Phone, Clock, MessageSquare, Edit, Check, X, Trash2, Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { Conversation } from '@/lib/types';
+import type { Conversation, User } from '@/lib/types';
 import { getStoredConversations, setStoredConversations } from '@/lib/storage';
+import { supabase } from '@/lib/supabaseClient';
 
 export default function ConversationsPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingNotes, setEditingNotes] = useState<string>('');
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingConversation, setEditingConversation] = useState<Conversation | null>(null);
   const [formData, setFormData] = useState<Partial<Conversation>>({
@@ -23,11 +25,51 @@ export default function ConversationsPage() {
   });
 
   useEffect(() => {
-    const stored = getStoredConversations();
-    setConversations(stored);
+    const load = async () => {
+      const currentUserJson = typeof window !== 'undefined' ? localStorage.getItem('currentUser') : null;
+      const parsedCurrentUser = currentUserJson ? JSON.parse(currentUserJson) : null;
+      setCurrentUser(parsedCurrentUser);
+
+      const stored = getStoredConversations();
+      setConversations(stored);
+
+      try {
+        const { data, error } = await supabase
+          .from('crm_conversations')
+          .select('*')
+          .order('timestamp', { ascending: false });
+
+        if (!error && data) {
+          const mapped: Conversation[] = data.map((c: any) => ({
+            id: c.id,
+            supabaseId: c.id,
+            contactName: c.contact_name,
+            contactPhone: c.contact_phone ?? '',
+            agentName: c.agent_name,
+            agentId: c.agent_id,
+            duration: c.duration ?? 0,
+            timestamp: c.timestamp,
+            type: c.type ?? 'outbound',
+            status: c.status ?? 'completed',
+            notes: c.notes ?? '',
+          }));
+          setConversations(mapped);
+          setStoredConversations(mapped);
+        }
+      } catch (supabaseLoadError) {
+        console.warn('Supabase load conversations failed, using local conversations.', supabaseLoadError);
+      }
+    };
+
+    void load();
   }, []);
 
-  const filteredConversations = conversations.filter((conv) =>
+  const visibleConversations = conversations.filter((conv) => {
+    if (!currentUser || currentUser.role === 'admin') return true;
+    return conv.agentId === currentUser.id;
+  });
+
+  const filteredConversations = visibleConversations.filter((conv) =>
     conv.contactName.toLowerCase().includes(searchTerm.toLowerCase()) ||
     (conv.contactPhone ?? '').toLowerCase().includes(searchTerm.toLowerCase())
   );
@@ -48,6 +90,10 @@ export default function ConversationsPage() {
           : c
       );
       setStoredConversations(next);
+      const updatedConv = next.find((c) => c.id === id);
+      if (updatedConv?.supabaseId) {
+        void supabase.from('crm_conversations').update({ notes: editingNotes }).eq('id', updatedConv.supabaseId);
+      }
       return next;
     });
     setEditingId(null);
@@ -95,6 +141,16 @@ export default function ConversationsPage() {
       } as Conversation;
       const next = conversations.map((c) => (c.id === editingConversation.id ? updated : c));
       persistConversations(next);
+      if (editingConversation.supabaseId) {
+        void supabase
+          .from('crm_conversations')
+          .update({
+            contact_name: updated.contactName,
+            contact_phone: updated.contactPhone ?? '',
+            notes: updated.notes ?? null,
+          })
+          .eq('id', editingConversation.supabaseId);
+      }
     } else {
       const agentName = currentUser?.name ?? 'Unknown Agent';
       const agentId = currentUser?.id ?? 'unknown';
@@ -113,6 +169,30 @@ export default function ConversationsPage() {
       };
       const next = [...conversations, newConv];
       persistConversations(next);
+      void supabase
+        .from('crm_conversations')
+        .insert({
+          contact_name: newConv.contactName,
+          contact_phone: newConv.contactPhone ?? '',
+          agent_name: newConv.agentName,
+          agent_id: newConv.agentId,
+          duration: newConv.duration,
+          timestamp: newConv.timestamp,
+          type: newConv.type,
+          status: newConv.status,
+          notes: newConv.notes ?? null,
+        })
+        .select('id')
+        .single()
+        .then(({ data }) => {
+          const insertedId = (data as any)?.id as string | undefined;
+          if (!insertedId) return;
+          setConversations((prev) => {
+            const updated = prev.map((c) => (c.id === newConv.id ? { ...c, supabaseId: insertedId } : c));
+            setStoredConversations(updated);
+            return updated;
+          });
+        });
     }
 
     resetForm();
@@ -130,8 +210,12 @@ export default function ConversationsPage() {
   };
 
   const handleDeleteConversation = (id: string) => {
+    const toDelete = conversations.find((c) => c.id === id);
     const next = conversations.filter((c) => c.id !== id);
     persistConversations(next);
+    if (toDelete?.supabaseId) {
+      void supabase.from('crm_conversations').delete().eq('id', toDelete.supabaseId);
+    }
   };
 
   const formatDuration = (seconds: number) => {

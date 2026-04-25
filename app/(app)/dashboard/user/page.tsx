@@ -43,16 +43,16 @@ export default function UserDashboard() {
 
   const stats = useMemo(() => {
     const myLeadsAll = leads.filter((l) => {
-      if (!currentUser) return true;
-      return !l.assignedAgent || l.assignedAgent === currentUser.name;
+      if (!currentUser) return false;
+      return l.assignedAgent === currentUser.name;
     });
 
     const myLeadsNew = myLeadsAll.filter((l) => l.status === 'new');
     const myDealsClosed = myLeadsAll.filter((l) => l.status === 'converted');
 
     const myCustomers = customers.filter((c) => {
-      if (!currentUser) return true;
-      return !c.ownerId || c.ownerId === currentUser.id || c.ownerName === currentUser.name;
+      if (!currentUser) return false;
+      return c.ownerId === currentUser.id || c.ownerName === currentUser.name;
     });
 
     const myRevenue = myCustomers.reduce(

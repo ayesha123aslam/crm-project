@@ -7,9 +7,8 @@ import Image from 'next/image';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { loginSchema, type LoginSchema } from '@/lib/validators';
-import { mockUsers } from '@/lib/mock-data';
 import { supabase } from '@/lib/supabaseClient';
-import { getStoredUsers } from '@/lib/storage';
+import { getDeletedUserEmails, getStoredUsers } from '@/lib/storage';
 import { Button } from '@/components/ui/button';
 import {
   Form,
@@ -24,6 +23,7 @@ import { AlertCircle, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 
 export default function LoginPage() {
+  const DEMO_ADMIN_EMAIL = 'sarah@callcenter.com';
   const router = useRouter();
   const [error, setError] = useState<string>('');
   const [isLoading, setIsLoading] = useState(false);
@@ -43,10 +43,18 @@ export default function LoginPage() {
 
     try {
       await new Promise(resolve => setTimeout(resolve, 500));
+      const normalizedEmail = data.email.toLowerCase();
+      const deletedEmails = getDeletedUserEmails().map((e) => e.toLowerCase());
+
+      if (deletedEmails.includes(normalizedEmail)) {
+        setError('This user has been removed. Please contact your administrator.');
+        setIsLoading(false);
+        return;
+      }
 
       // Local stored users (created via signup)
       const localUsers = getStoredUsers();
-      const localUser = localUsers.find(u => u.email === data.email);
+      const localUser = localUsers.find(u => u.email.toLowerCase() === normalizedEmail);
 
       let user = localUser ?? null;
 
@@ -56,7 +64,7 @@ export default function LoginPage() {
           const { data: dbUser, error: dbError } = await supabase
             .from('crm_users')
             .select('*')
-            .eq('email', data.email)
+            .eq('email', normalizedEmail)
             .maybeSingle();
 
           if (!dbError && dbUser) {
@@ -78,9 +86,20 @@ export default function LoginPage() {
         }
       }
 
-      // Finally, fall back to built-in demo admin if nothing else matched
       if (!user) {
-        user = mockUsers.find(u => u.email === data.email) ?? null;
+        // Keep one fallback demo admin account so admin access is always possible.
+        if (normalizedEmail === DEMO_ADMIN_EMAIL) {
+          user = {
+            id: 'demo-admin-sarah',
+            name: 'Sarah Johnson',
+            email: DEMO_ADMIN_EMAIL,
+            role: 'admin' as const,
+            avatar: '👩‍💼',
+            phone: '+44-7911-123456',
+            department: 'Management',
+            joinDate: '2023-01-15',
+          };
+        }
       }
 
       if (!user) {
@@ -102,9 +121,6 @@ export default function LoginPage() {
       setIsLoading(false);
     }
   };
-
-  const demoAdmin = 'sarah@callcenter.com';
-  const demoUser = 'john@callcenter.com';
 
   return (
     <div className="w-full min-h-screen flex bg-white dark:bg-slate-950">
@@ -295,12 +311,11 @@ export default function LoginPage() {
             </form>
           </Form>
 
-          {/* Demo credentials section */}
+          {/* Credentials info */}
           <div className="mt-8 p-5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg">
-            <p className="font-semibold text-slate-900 dark:text-white text-sm mb-3">Demo Account:</p>
+            <p className="font-semibold text-slate-900 dark:text-white text-sm mb-3">Account Access:</p>
             <div className="text-sm space-y-2 text-slate-700 dark:text-slate-400">
-              <p><span className="font-medium">Email:</span> {demoAdmin}</p>
-              <p><span className="font-medium">Password:</span> Admin@123</p>
+              <p>Use an account created by your administrator.</p>
             </div>
           </div>
 

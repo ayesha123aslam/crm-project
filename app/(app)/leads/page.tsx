@@ -18,7 +18,8 @@ import { Card } from '@/components/ui/card';
 import { Search, Filter, Plus, Trash2, Pencil } from 'lucide-react';
 import { type Lead } from '@/lib/types';
 import { getStoredLeads, setStoredLeads, getStoredCustomers, setStoredCustomers } from '@/lib/storage';
-import type { Customer } from '@/lib/types';
+import type { Customer, User } from '@/lib/types';
+import { supabase } from '@/lib/supabaseClient';
 
 const statusColors = {
   new: 'bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-200',
@@ -34,6 +35,7 @@ export default function LeadsPage() {
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [leads, setLeads] = useState<Lead[]>([]);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingLead, setEditingLead] = useState<Lead | null>(null);
   const [formData, setFormData] = useState<Partial<Lead>>({
@@ -45,11 +47,108 @@ export default function LeadsPage() {
   });
 
   useEffect(() => {
-    const stored = getStoredLeads();
-    setLeads(stored);
+    const load = async () => {
+      const currentUserJson = typeof window !== 'undefined' ? localStorage.getItem('currentUser') : null;
+      const parsedCurrentUser = currentUserJson ? JSON.parse(currentUserJson) : null;
+      setCurrentUser(parsedCurrentUser);
+
+      let sourceLeads = getStoredLeads();
+
+      try {
+        const { data, error } = await supabase
+          .from('crm_leads')
+          .select('*')
+          .order('created_at', { ascending: false });
+
+        if (!error && data) {
+          sourceLeads = data.map((l: any) => ({
+            id: l.id,
+            supabaseId: l.id,
+            name: l.name,
+            email: l.email ?? '',
+            phone: l.phone,
+            status: l.status,
+            assignedAgent: l.assigned_agent ?? undefined,
+            createdAt: l.created_at,
+            value: l.value ?? undefined,
+          }));
+          setStoredLeads(sourceLeads);
+        }
+      } catch (supabaseLoadError) {
+        console.warn('Supabase load leads failed, using local leads.', supabaseLoadError);
+      }
+
+      const storedCustomers = getStoredCustomers();
+      const movableStatuses: Lead['status'][] = ['contacted', 'qualified', 'proposal', 'converted'];
+      const customerIds = new Set(storedCustomers.map((c) => c.id));
+
+      const leadsToKeep: Lead[] = [];
+      const customersToAdd: Customer[] = [];
+
+      for (const lead of sourceLeads) {
+        if (!movableStatuses.includes(lead.status)) {
+          leadsToKeep.push(lead);
+          continue;
+        }
+
+        const ownerId = parsedCurrentUser?.id;
+        const ownerName = lead.assignedAgent ?? parsedCurrentUser?.name;
+        const customerId = `c-${lead.id}`;
+
+        if (!customerIds.has(customerId)) {
+          customerIds.add(customerId);
+          customersToAdd.push({
+            id: customerId,
+            name: lead.name,
+            email: lead.email,
+            phone: lead.phone,
+            companyName: lead.name,
+            totalValue: lead.value ?? 0,
+            status: 'active',
+            createdAt: lead.createdAt,
+            paymentStatus: 'unpaid',
+            amountPaid: 0,
+            ownerId,
+            ownerName,
+          });
+        }
+
+        await supabase.from('crm_customers').insert({
+          name: lead.name,
+          email: lead.email || `${lead.phone}@migrated.local`,
+          phone: lead.phone,
+          company_name: lead.name,
+          total_value: lead.value ?? 0,
+          status: 'active',
+          created_at: new Date(lead.createdAt).toISOString(),
+          payment_status: 'unpaid',
+          amount_paid: 0,
+        });
+
+        if (lead.supabaseId) {
+          await supabase.from('crm_leads').delete().eq('id', lead.supabaseId);
+        }
+      }
+
+      if (customersToAdd.length > 0) {
+        setStoredCustomers([...storedCustomers, ...customersToAdd]);
+      }
+      if (leadsToKeep.length !== sourceLeads.length) {
+        setStoredLeads(leadsToKeep);
+      }
+
+      setLeads(leadsToKeep);
+    };
+
+    void load();
   }, []);
 
-  const filteredLeads = leads.filter((lead) => {
+  const visibleLeads = leads.filter((lead) => {
+    if (!currentUser || currentUser.role === 'admin') return true;
+    return lead.assignedAgent === currentUser.name;
+  });
+
+  const filteredLeads = visibleLeads.filter((lead) => {
     const matchesSearch =
       lead.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       lead.email.toLowerCase().includes(searchTerm.toLowerCase());
@@ -83,6 +182,74 @@ export default function LeadsPage() {
     setStoredLeads(next);
   };
 
+  const upsertCustomerFromLead = (lead: Lead) => {
+    const customerId = `c-${lead.id}`;
+    const customers = getStoredCustomers();
+    const existing = customers.find((c) => c.id === customerId);
+    const ownerId = currentUser?.id;
+    const ownerName = lead.assignedAgent ?? currentUser?.name;
+
+    if (existing) {
+      const updatedCustomers = customers.map((c) =>
+        c.id === customerId
+          ? {
+              ...c,
+              name: lead.name,
+              email: lead.email,
+              phone: lead.phone,
+              companyName: lead.name,
+              totalValue: lead.value ?? c.totalValue,
+              ownerId: c.ownerId ?? ownerId,
+              ownerName: c.ownerName ?? ownerName,
+            }
+          : c
+      );
+      setStoredCustomers(updatedCustomers);
+      return;
+    }
+
+    const newCustomer: Customer = {
+      id: customerId,
+      name: lead.name,
+      email: lead.email,
+      phone: lead.phone,
+      companyName: lead.name,
+      totalValue: lead.value ?? 0,
+      status: 'active',
+      createdAt: lead.createdAt,
+      paymentStatus: 'unpaid',
+      amountPaid: 0,
+      ownerId,
+      ownerName,
+    };
+
+    setStoredCustomers([...customers, newCustomer]);
+
+    void supabase.from('crm_customers').insert({
+      name: lead.name,
+      email: lead.email || `${lead.phone}@migrated.local`,
+      phone: lead.phone,
+      company_name: lead.name,
+      total_value: lead.value ?? 0,
+      status: 'active',
+      created_at: new Date(lead.createdAt).toISOString(),
+      payment_status: 'unpaid',
+      amount_paid: 0,
+    });
+  };
+
+  const removeCustomerFromLead = (leadId: string) => {
+    const customerId = `c-${leadId}`;
+    const customers = getStoredCustomers();
+    const nextCustomers = customers.filter((c) => c.id !== customerId);
+    if (nextCustomers.length !== customers.length) {
+      setStoredCustomers(nextCustomers);
+    }
+  };
+
+  const shouldMoveToCustomers = (status: Lead['status']) =>
+    ['contacted', 'qualified', 'proposal', 'converted'].includes(status);
+
   const handleSubmit = () => {
     if (!formData.name || !formData.phone) {
       return;
@@ -90,8 +257,6 @@ export default function LeadsPage() {
 
     const now = new Date().toISOString().split('T')[0];
 
-    const currentUserJson = typeof window !== 'undefined' ? localStorage.getItem('currentUser') : null;
-    const currentUser = currentUserJson ? JSON.parse(currentUserJson) : null;
     const assignedAgentName = currentUser?.name;
 
     if (editingLead) {
@@ -102,9 +267,31 @@ export default function LeadsPage() {
         assignedAgent: assignedAgentName ?? editingLead.assignedAgent,
       } as Lead;
 
-      const next = leads.map((l) => (l.id === editingLead.id ? updated : l));
-      persistLeads(next);
-      handleLeadToCustomer(updated);
+      if (shouldMoveToCustomers(updated.status)) {
+        upsertCustomerFromLead(updated);
+        persistLeads(leads.filter((l) => l.id !== editingLead.id));
+        if (editingLead.supabaseId) {
+          void supabase.from('crm_leads').delete().eq('id', editingLead.supabaseId);
+        }
+      } else {
+        const next = leads.map((l) => (l.id === editingLead.id ? updated : l));
+        persistLeads(next);
+        removeCustomerFromLead(updated.id);
+        if (editingLead.supabaseId) {
+          void supabase
+            .from('crm_leads')
+            .update({
+              name: updated.name,
+              email: updated.email || null,
+              phone: updated.phone,
+              status: updated.status,
+              assigned_agent: updated.assignedAgent ?? null,
+              created_at: updated.createdAt,
+              value: updated.value ?? null,
+            })
+            .eq('id', editingLead.supabaseId);
+        }
+      }
     } else {
       const newLead: Lead = {
         id: Date.now().toString(),
@@ -116,9 +303,34 @@ export default function LeadsPage() {
         value: formData.value,
         assignedAgent: assignedAgentName,
       };
-      const next = [...leads, newLead];
-      persistLeads(next);
-      handleLeadToCustomer(newLead);
+      if (shouldMoveToCustomers(newLead.status)) {
+        upsertCustomerFromLead(newLead);
+      } else {
+        const next = [...leads, newLead];
+        persistLeads(next);
+        void supabase
+          .from('crm_leads')
+          .insert({
+            name: newLead.name,
+            email: newLead.email || null,
+            phone: newLead.phone,
+            status: newLead.status,
+            assigned_agent: newLead.assignedAgent ?? null,
+            created_at: newLead.createdAt,
+            value: newLead.value ?? null,
+          })
+          .select('id')
+          .single()
+          .then(({ data }) => {
+            const insertedId = (data as any)?.id as string | undefined;
+            if (!insertedId) return;
+            setLeads((prev) => {
+              const updated = prev.map((l) => (l.id === newLead.id ? { ...l, supabaseId: insertedId } : l));
+              setStoredLeads(updated);
+              return updated;
+            });
+          });
+      }
     }
 
     resetForm();
@@ -139,54 +351,12 @@ export default function LeadsPage() {
   };
 
   const handleDeleteLead = (id: string) => {
+    const leadToDelete = leads.find((l) => l.id === id);
     const next = leads.filter((l) => l.id !== id);
     persistLeads(next);
-  };
-
-  const handleLeadToCustomer = (lead: Lead) => {
-    // Rules:
-    // - status "new" stays only in Leads
-    // - status "contacted | qualified | proposal" counts as Customers
-    // - status "converted" counts as Deals Closed (remove from Customers count)
-    const customerId = `c-${lead.id}`;
-    const customers = getStoredCustomers();
-
-    if (lead.status === 'new') {
-      return;
+    if (leadToDelete?.supabaseId) {
+      void supabase.from('crm_leads').delete().eq('id', leadToDelete.supabaseId);
     }
-
-    if (lead.status === 'converted') {
-      // Ensure it is not counted as a customer anymore
-      const nextCustomers = customers.filter((c) => c.id !== customerId);
-      if (nextCustomers.length !== customers.length) {
-        setStoredCustomers(nextCustomers);
-      }
-      return;
-    }
-
-    const exists = customers.some((c) => c.id === customerId || (c.email === lead.email && c.phone === lead.phone));
-    if (exists) return;
-
-    const currentUserJson = typeof window !== 'undefined' ? localStorage.getItem('currentUser') : null;
-    const currentUser = currentUserJson ? JSON.parse(currentUserJson) : null;
-
-    const newCustomer: Customer = {
-      id: customerId,
-      name: lead.name,
-      email: lead.email,
-      phone: lead.phone,
-      companyName: lead.name,
-      totalValue: lead.value ?? 0,
-      status: 'active',
-      createdAt: lead.createdAt,
-      paymentStatus: 'unpaid',
-      amountPaid: 0,
-      ownerId: currentUser?.id,
-      ownerName: lead.assignedAgent ?? currentUser?.name,
-    };
-
-    const nextCustomers = [...customers, newCustomer];
-    setStoredCustomers(nextCustomers);
   };
 
   return (

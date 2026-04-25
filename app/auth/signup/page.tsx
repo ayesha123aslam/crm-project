@@ -7,7 +7,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { supabase } from '@/lib/supabaseClient';
-import { getStoredUsers, setStoredUsers } from '@/lib/storage';
+import { getDeletedUserEmails, getStoredUsers, setDeletedUserEmails, setStoredUsers } from '@/lib/storage';
 import type { User } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -132,6 +132,13 @@ export default function SignupPage() {
       // Always persist locally so the app continues to work even without Supabase
       const allUsers = [...localUsers, newUser];
       setStoredUsers(allUsers);
+
+      // If admin recreates a previously removed user, allow login again.
+      const normalizedEmail = newUser.email.toLowerCase();
+      const deletedEmails = getDeletedUserEmails().map((e) => e.toLowerCase());
+      if (deletedEmails.includes(normalizedEmail)) {
+        setDeletedUserEmails(deletedEmails.filter((e) => e !== normalizedEmail));
+      }
 
       // Show success message
       setTimeout(() => {

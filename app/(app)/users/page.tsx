@@ -16,16 +16,25 @@ import {
 } from '@/components/ui/select';
 import { Search, Filter, Plus, Phone, Calendar } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabaseClient';
-import { getStoredUsers, setStoredUsers } from '@/lib/storage';
+import { getDeletedUserEmails, getStoredUsers, setDeletedUserEmails, setStoredUsers } from '@/lib/storage';
 import type { User } from '@/lib/types';
+import { mockUsers } from '@/lib/mock-data';
 
 const roleColors = {
   admin: 'bg-purple-100 dark:bg-purple-900/30 text-purple-800 dark:text-purple-200',
   user: 'bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-200',
 };
+const DEMO_ADMIN_EMAIL = 'sarah@callcenter.com';
+const MOCK_EMAILS = new Set(
+  mockUsers
+    .map((u) => u.email.toLowerCase())
+    .filter((email) => email !== DEMO_ADMIN_EMAIL)
+);
 
 export default function UsersPage() {
+  const router = useRouter();
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<string>('all');
   const [selectedUser, setSelectedUser] = useState<User | null>(null);
@@ -34,9 +43,51 @@ export default function UsersPage() {
 
   useEffect(() => {
     const load = async () => {
+      const currentUserJson = typeof window !== 'undefined' ? localStorage.getItem('currentUser') : null;
+      const currentUser = currentUserJson ? JSON.parse(currentUserJson) : null;
+      if (!currentUser || currentUser.role !== 'admin') {
+        router.push('/dashboard/user');
+        return;
+      }
+
+      const deletedEmails = new Set(getDeletedUserEmails().map((e) => e.toLowerCase()));
+      const storedUsers = getStoredUsers();
+      const localUsers = storedUsers.filter((u) => !deletedEmails.has(u.email.toLowerCase()));
+
+      // Keep local-created users in sync to Supabase without deleting anything automatically.
+      const { data: existingUserRows, error: existingUsersError } = await supabase
+        .from('crm_users')
+        .select('email');
+
+      if (!existingUsersError) {
+        const existingEmails = new Set(
+          (existingUserRows ?? []).map((row: any) => String(row.email).toLowerCase())
+        );
+
+        const usersToInsert = localUsers
+          .filter((u) => !MOCK_EMAILS.has(u.email.toLowerCase()))
+          .filter((u) => !existingEmails.has(u.email.toLowerCase()))
+          .map((u) => ({
+            name: u.name,
+            email: u.email,
+            role: u.role,
+            department: u.department ?? null,
+            phone: u.phone ?? null,
+            join_date: u.joinDate ?? null,
+          }));
+
+        if (usersToInsert.length > 0) {
+          const { error: syncError } = await supabase.from('crm_users').insert(usersToInsert);
+          if (syncError) {
+            console.warn('Supabase user sync failed, continuing with existing data.', syncError);
+          }
+        }
+      } else {
+        console.warn('Supabase existing users fetch failed, skipping local sync.', existingUsersError);
+      }
+
       // Start with locally stored users
-      const localUsers = getStoredUsers();
-      setUsers(localUsers);
+      setUsers(localUsers.filter((u) => !MOCK_EMAILS.has(u.email.toLowerCase())));
 
       // Try to refresh from Supabase; if it fails, we keep local users
       try {
@@ -55,9 +106,24 @@ export default function UsersPage() {
             phone: u.phone ?? undefined,
             department: u.department ?? undefined,
             joinDate: u.join_date ?? undefined,
-          }));
-          setUsers(mapped);
-          setStoredUsers(mapped);
+          })).filter(
+            (u) =>
+              !deletedEmails.has(u.email.toLowerCase()) &&
+              !MOCK_EMAILS.has(u.email.toLowerCase())
+          );
+
+          // Safe merge so local users are never lost if Supabase returns empty/partial.
+          const byEmail = new Map<string, User>();
+          localUsers
+            .filter((u) => !MOCK_EMAILS.has(u.email.toLowerCase()))
+            .forEach((u) => byEmail.set(u.email.toLowerCase(), u));
+          mapped.forEach((u) => {
+            const key = u.email.toLowerCase();
+            byEmail.set(key, { ...byEmail.get(key), ...u });
+          });
+          const mergedUsers = [...byEmail.values()];
+          setUsers(mergedUsers);
+          setStoredUsers(mergedUsers);
         } else if (error) {
           console.warn('Supabase load users failed, showing local users instead.', error);
         }
@@ -67,7 +133,7 @@ export default function UsersPage() {
     };
 
     load();
-  }, []);
+  }, [router]);
 
   const filteredUsers = users.filter((user) => {
     const matchesSearch =
@@ -83,6 +149,15 @@ export default function UsersPage() {
   };
 
   const handleDeleteUser = (userId: string) => {
+    const toDelete = users.find((u) => u.id === userId);
+    if (!toDelete) return;
+    const deletedEmail = toDelete.email.toLowerCase();
+
+    const deletedEmails = getDeletedUserEmails().map((e) => e.toLowerCase());
+    if (!deletedEmails.includes(deletedEmail)) {
+      setDeletedUserEmails([...deletedEmails, deletedEmail]);
+    }
+
     setUsers((prev) => {
       const next = prev.filter((u) => u.id !== userId);
       setStoredUsers(next);
@@ -149,7 +224,7 @@ export default function UsersPage() {
           {filteredUsers.map((user) => (
             <Card
               key={user.id}
-              className="p-6 hover:shadow-lg hover:scale-105 transition-all duration-300 cursor-pointer border-border hover:border-teal-400"
+              className="p-6 hover:shadow-xl hover:scale-[1.02] transition-all duration-300 cursor-pointer border-border hover:border-teal-400/70 bg-card/95"
               onClick={() => handleViewDetails(user)}
             >
               <div className="space-y-4">
@@ -224,8 +299,9 @@ export default function UsersPage() {
         </div>
 
         {filteredUsers.length === 0 && (
-          <div className="text-center py-12">
-            <p className="text-muted-foreground">No users found. Try adjusting your filters.</p>
+          <div className="text-center py-14 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/30">
+            <p className="text-muted-foreground font-medium">No users found.</p>
+            <p className="text-xs text-muted-foreground mt-1">Try adjusting your filters or add a new user.</p>
           </div>
         )}
       </div>
